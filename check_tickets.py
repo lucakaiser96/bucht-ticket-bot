@@ -8,6 +8,15 @@ BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
 CHAT_ID = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
 
 IGNORED_KEYWORDS = ("parkticket", "caravan", "kuschelmuschel")
+SECTION_HEADERS = {
+    "tickets",
+    "parken",
+    "caravan",
+    "zelte buchen",
+    "wiederverkauf",
+    "wiederverkäufe",
+    "resale",
+}
 
 
 def send_telegram(message: str) -> None:
@@ -43,9 +52,11 @@ def check_tickets() -> None:
         page.wait_for_selector("text=Stammgast Special", timeout=30000)
         page.wait_for_timeout(2000)
 
-        # Jedes '+'-Icon ('add') seiner Ticketkarte zuordnen und Status prüfen
         cards = page.evaluate("""
-            () => {
+            (sectionHeaders) => {
+                const countAdds = (el) => Array.from(el.querySelectorAll('*'))
+                    .filter(n => n.children.length === 0 && n.textContent.trim() === 'add').length;
+
                 const icons = Array.from(document.querySelectorAll('*'))
                     .filter(el => el.children.length === 0 && el.textContent.trim() === 'add');
 
@@ -60,24 +71,31 @@ def check_tickets() -> None:
                         parseFloat(style.opacity) < 0.9
                     );
 
-                    // Nach oben wandern bis zur dazugehörigen Ticketkarte (enthält den Preis in €)
+                    // So weit nach oben wandern, wie der Container noch genau zu DIESEM einen '+'-Button gehört
                     let card = btn;
-                    while (card && card.parentElement && !card.innerText.includes('€')) {
-                        if (card.parentElement.innerText.length > 600) break;
+                    while (
+                        card.parentElement &&
+                        card.parentElement !== document.body &&
+                        countAdds(card.parentElement) === 1 &&
+                        card.parentElement.innerText.length < 700
+                    ) {
                         card = card.parentElement;
                     }
 
                     const rawText = (card ? card.innerText : '').trim();
-                    const firstLine = rawText.split('\\n').map(s => s.trim()).filter(Boolean)[0] || 'Unbekanntes Ticket';
+                    const lines = rawText
+                        .split('\\n')
+                        .map(s => s.trim())
+                        .filter(s => s && !sectionHeaders.includes(s.toLowerCase()));
 
                     return {
-                        title: firstLine,
+                        title: lines[0] || 'Unbekanntes Ticket',
                         fullText: rawText.toLowerCase(),
                         enabled: !disabled
                     };
                 });
             }
-        """)
+        """, list(SECTION_HEADERS))
 
         browser.close()
 
@@ -96,7 +114,7 @@ def check_tickets() -> None:
     print(
         f"Geprüfte Karten: {len(cards)} | "
         f"Kaufbare Festivaltickets: {len(available_festival_tickets)} | "
-        f"Ignoriert (Parken/Caravan/Zelt): {ignored_available}"
+        f"Ignoriert: {ignored_available}"
     )
 
     if available_festival_tickets:
