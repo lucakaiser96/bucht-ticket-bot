@@ -7,6 +7,8 @@ URL = "https://tixforgigs.shop/de/events/75574"
 BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
 CHAT_ID = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
 
+IGNORED_KEYWORDS = ("parkticket", "caravan", "kuschelmuschel")
+
 
 def send_telegram(message: str) -> None:
     if not BOT_TOKEN or not CHAT_ID:
@@ -41,19 +43,12 @@ def check_tickets() -> None:
         page.wait_for_selector("text=Stammgast Special", timeout=30000)
         page.wait_for_timeout(2000)
 
-        visible_text = page.inner_text("body")
-        text_lower = visible_text.lower()
-        alerts = []
-
-        # Check 1: Offizieller Wiederverkauf / Resale sichtbar
-        if "wiederverkauf" in text_lower or "resale" in text_lower:
-            alerts.append("Der Bereich 'Wiederverkauf' / 'Resale' ist auf der Seite sichtbar!")
-
-        # Check 2: Alle '+'-Icons ('add') auf der Seite prüfen (unabhängig vom HTML-Tag)
-        add_states = page.evaluate("""
+        # Jedes '+'-Icon ('add') seiner Ticketkarte zuordnen und Status prüfen
+        cards = page.evaluate("""
             () => {
                 const icons = Array.from(document.querySelectorAll('*'))
                     .filter(el => el.children.length === 0 && el.textContent.trim() === 'add');
+
                 return icons.map(icon => {
                     const btn = icon.closest('button, [role="button"], a') || icon.parentElement;
                     const style = window.getComputedStyle(btn);
@@ -64,37 +59,56 @@ def check_tickets() -> None:
                         style.pointerEvents === 'none' ||
                         parseFloat(style.opacity) < 0.9
                     );
-                    return !disabled; // true = kaufbar
+
+                    // Nach oben wandern bis zur dazugehörigen Ticketkarte (enthält den Preis in €)
+                    let card = btn;
+                    while (card && card.parentElement && !card.innerText.includes('€')) {
+                        if (card.parentElement.innerText.length > 600) break;
+                        card = card.parentElement;
+                    }
+
+                    const rawText = (card ? card.innerText : '').trim();
+                    const firstLine = rawText.split('\\n').map(s => s.trim()).filter(Boolean)[0] || 'Unbekanntes Ticket';
+
+                    return {
+                        title: firstLine,
+                        fullText: rawText.toLowerCase(),
+                        enabled: !disabled
+                    };
                 });
             }
         """)
 
-        festival_states = add_states[:5]
-        available_festival = sum(1 for x in festival_states if x)
-        parkticket_available = add_states[5] if len(add_states) > 5 else None
-
-        print(
-            f"Aktueller Status: {available_festival}/{len(festival_states)} "
-            f"Festivaltickets kaufbar (gesamt {len(add_states)} Plus-Icons gefunden, "
-            f"Parkticket-Test: {'kaufbar' if parkticket_available else 'nicht kaufbar'})."
-        )
-
-        if available_festival > 0:
-            alerts.append(
-                f"Mindestens ein Festivalticket ist kaufbar ({available_festival} aktive Plus-Buttons)!"
-            )
-
         browser.close()
 
-    if alerts:
+    available_festival_tickets = []
+    ignored_available = []
+
+    for card in cards:
+        if not card["enabled"]:
+            continue
+
+        if any(kw in card["fullText"] for kw in IGNORED_KEYWORDS):
+            ignored_available.append(card["title"])
+        else:
+            available_festival_tickets.append(card["title"])
+
+    print(
+        f"Geprüfte Karten: {len(cards)} | "
+        f"Kaufbare Festivaltickets: {len(available_festival_tickets)} | "
+        f"Ignoriert (Parken/Caravan/Zelt): {ignored_available}"
+    )
+
+    if available_festival_tickets:
+        ticket_list = "\n".join(f"• {name}" for name in available_festival_tickets)
         msg = (
             "🎟️ BUCHT DER TRÄUMER 2027 ALARM!\n\n"
-            + "\n".join(f"• {a}" for a in alerts)
-            + f"\n\nDirektlink:\n{URL}"
+            f"Folgende Ticket(s) sind jetzt kaufbar:\n{ticket_list}\n\n"
+            f"Direktlink:\n{URL}"
         )
         send_telegram(msg)
     else:
-        print("Keine Tickets verfügbar. Alles noch ausverkauft.")
+        print("Keine Festivaltickets verfügbar (nur Parkticket/Caravan/Zelt oder ausverkauft).")
 
 
 if __name__ == "__main__":
